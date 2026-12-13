@@ -1,5 +1,5 @@
 import os, sys, pathlib, tempfile, subprocess, urllib.request, zipfile, shutil, json
-VERSION='1.1.0'
+VERSION='1.2.1'
 REPO='rpanayi/YouTubeDownloader'
 BASE=pathlib.Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
 BIN=BASE/'bin'

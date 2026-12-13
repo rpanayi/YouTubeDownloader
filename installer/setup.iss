@@ -16,7 +16,7 @@ RestartApplications=no
 Source: "..\dist\YouTubeDownloader.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userdesktop}\YouTube Downloader"; Filename: "{app}\YouTubeDownloader.exe"
-Name: "{userprograms}\YouTube Downloader"; Filename: "{app}\YouTubeDownloader.exe"
+Name: "{userprograms}\YouTube Downloader"; Filename: "{app}\YouTubeDownloader.exe"; AppUserModelID: "YouTubeDownloader.rpanayi"
 [Run]
 Filename: "{app}\YouTubeDownloader.exe"; Description: "Launch YouTube Downloader"; Flags: postinstall nowait skipifsilent
 [UninstallDelete]
