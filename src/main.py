@@ -1,43 +1,68 @@
+import customtkinter as ctk
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-import subprocess, threading, queue, shutil, os, re, sys, time, webbrowser
+from tkinter import filedialog,messagebox
+import subprocess, threading, queue, os, re, sys, time, pathlib, webbrowser
 import dependencies as dep
-if "--repair" in sys.argv:
-    try: dep.repair()
-    except Exception: sys.exit(1)
-    sys.exit(0)
-os.environ["PATH"]=str(dep.BIN)+os.pathsep+os.environ.get("PATH","")
-from pathlib import Path
-
-root=tk.Tk(); root.title('YouTube Downloader'); root.geometry('780x760'); root.minsize(650,650)
-root.columnconfigure(0,weight=1); root.rowconfigure(1,weight=1)
-f=ttk.Frame(root,padding=18); f.grid(sticky='nsew'); f.columnconfigure(1,weight=1)
-url=tk.StringVar(); cut=tk.BooleanVar(); start=tk.StringVar(value='00:00:00'); end=tk.StringVar(value='00:01:00'); fmt=tk.StringVar(value='MP4'); best=tk.BooleanVar(value=True); quality=tk.StringVar(value='1080p'); compat=tk.BooleanVar(value=True); folder=tk.StringVar(value=str(Path.home()/'Downloads')); name=tk.StringVar(); q=queue.Queue(); running=False
-
-def entry(label,var,row):
-    ttk.Label(f,text=label).grid(row=row,column=0,sticky='w',pady=5); ttk.Entry(f,textvariable=var).grid(row=row,column=1,sticky='ew',pady=5)
+from datetime import datetime
+ctk.set_appearance_mode('System')
+ctk.set_default_color_theme('blue')
+q=queue.Queue()
+if '--repair' in sys.argv:
+    w=ctk.CTk(); w.title('Installing dependencies'); w.geometry('520x170'); w.protocol('WM_DELETE_WINDOW',lambda:None)
+    label=ctk.CTkLabel(w,text='Preparing dependencies…'); label.pack(pady=20)
+    bar=ctk.CTkProgressBar(w,width=450); bar.pack(pady=10); bar.set(0)
+    def work():
+        try:dep.repair(lambda s,p:q.put((s,p))); q.put(('done',1))
+        except Exception as e:q.put(('error',str(e)))
+    def poll():
+        while not q.empty():
+            s,p=q.get()
+            if s=='done':w.destroy(); return
+            if s=='error':messagebox.showerror('Dependency installation failed',p); w.destroy(); sys.exit(1)
+            label.configure(text=s); bar.stop(); bar.configure(mode='determinate' if p is not None else 'indeterminate')
+            if p is None:bar.start()
+            else:bar.set(p)
+        w.after(100,poll)
+    threading.Thread(target=work,daemon=True).start(); w.after(100,poll); w.mainloop(); sys.exit(0)
+root=ctk.CTk(); root.title('YouTube Downloader | '+dep.VERSION); root.geometry('920x850'); root.minsize(720,650)
+try:root.iconbitmap(str(pathlib.Path(__file__).parent/'app.ico'))
+except Exception:pass
+prefs=dep.load(); ctk.set_appearance_mode(prefs.get('theme','System'))
+header=ctk.CTkFrame(root,fg_color='transparent'); header.pack(fill='x',padx=24,pady=(18,0))
+ctk.CTkLabel(header,text='▶  YouTube Downloader',font=ctk.CTkFont(size=26,weight='bold')).pack(side='left')
+ctk.CTkLabel(header,text='v'+dep.VERSION).pack(side='right')
+tabs=ctk.CTkTabview(root); tabs.pack(fill='both',expand=True,padx=18,pady=12)
+for t in ('Download','History','Settings','System Diagnostics'):tabs.add(t)
+f=ctk.CTkScrollableFrame(tabs.tab('Download')); f.pack(fill='both',expand=True); f.columnconfigure(1,weight=1)
+def var(k,default):return tk.BooleanVar(value=prefs.get(k,default)) if isinstance(default,bool) else tk.StringVar(value=prefs.get(k,default))
+url=tk.StringVar(); name=tk.StringVar(); cut=var('cut',False); start=var('start','00:00:00'); end=var('end','00:01:00'); fmt=var('fmt','MP4'); best=var('best',True); quality=var('quality','1080p'); compat=var('compat',True); folder=var('folder',str(pathlib.Path.home()/'Downloads')); auto=var('auto',True); check=var('check',True); paste=var('paste',True); theme=var('theme','System')
+variables={k:globals()[k] for k in ('cut','start','end','fmt','best','quality','compat','folder','auto','check','paste','theme')}
+def persist():dep.save({k:v.get() for k,v in variables.items()})
+def entry(label,v,r):
+    ctk.CTkLabel(f,text=label).grid(row=r,column=0,sticky='w',padx=8,pady=5); ctk.CTkEntry(f,textvariable=v).grid(row=r,column=1,sticky='ew',padx=8,pady=5)
 entry('YouTube URL',url,0)
-ttk.Checkbutton(f,text='Download a section only',variable=cut).grid(row=1,columnspan=2,sticky='w')
-section=ttk.Frame(f); section.grid(row=2,columnspan=2,sticky='ew',pady=5)
-for i,(label,var) in enumerate([('Start (HH:MM:SS)',start),('End (HH:MM:SS)',end)]):
-    ttk.Label(section,text=label).grid(row=0,column=i*2,padx=4); ttk.Entry(section,textvariable=var,width=12).grid(row=0,column=i*2+1)
-ttk.Label(f,text='Format').grid(row=3,column=0,sticky='w'); ttk.Combobox(f,textvariable=fmt,values=['MP4','MKV','WebM','MP3','WAV'],state='readonly').grid(row=3,column=1,sticky='ew')
-ttk.Checkbutton(f,text='Maximum available quality',variable=best).grid(row=4,columnspan=2,sticky='w',pady=5)
-qr=ttk.Frame(f); qr.grid(row=5,columnspan=2,sticky='ew'); ttk.Label(qr,text='Quality').pack(side='left'); qc=ttk.Combobox(qr,textvariable=quality,state='readonly'); qc.pack(side='left',padx=12)
-cc=ttk.Checkbutton(f,text='PowerPoint compatibility (H.264 / AAC, MP4)',variable=compat); cc.grid(row=6,columnspan=2,sticky='w',pady=5)
-entry('Save folder',folder,7); ttk.Button(f,text='Browse',command=lambda: folder.set(filedialog.askdirectory() or folder.get())).grid(row=8,column=1,sticky='e')
+ctk.CTkCheckBox(f,text='Download a section only',variable=cut).grid(row=1,columnspan=2,sticky='w',padx=8,pady=6)
+section=ctk.CTkFrame(f); section.grid(row=2,columnspan=2,sticky='ew',padx=8)
+for i,(label,v) in enumerate([('Start (HH:MM:SS)',start),('End (HH:MM:SS)',end)]):
+    ctk.CTkLabel(section,text=label).grid(row=0,column=i*2,padx=6,pady=5); ctk.CTkEntry(section,textvariable=v,width=100).grid(row=0,column=i*2+1)
+ctk.CTkLabel(f,text='Format').grid(row=3,column=0,sticky='w',padx=8); ctk.CTkComboBox(f,variable=fmt,values=['MP4','MKV','WebM','MP3','WAV','M4A'],state='readonly').grid(row=3,column=1,sticky='ew',padx=8)
+ctk.CTkCheckBox(f,text='Maximum available quality',variable=best).grid(row=4,columnspan=2,sticky='w',padx=8,pady=6)
+qr=ctk.CTkFrame(f,fg_color='transparent'); qr.grid(row=5,columnspan=2,sticky='ew',padx=8); ctk.CTkLabel(qr,text='Quality').pack(side='left'); qc=ctk.CTkComboBox(qr,variable=quality,state='readonly'); qc.pack(side='left',padx=12)
+cc=ctk.CTkCheckBox(f,text='Maximum compatibility (H.264 / AAC, MP4)',variable=compat); cc.grid(row=6,columnspan=2,sticky='w',padx=8,pady=6)
+entry('Save folder',folder,7); ctk.CTkButton(f,text='Browse',command=lambda:folder.set(filedialog.askdirectory() or folder.get())).grid(row=8,column=1,sticky='e',padx=8)
 entry('File name (optional)',name,9)
-ttk.Label(f,text='Generated command').grid(row=10,columnspan=2,sticky='w'); preview=tk.Text(f,height=5,wrap='word'); preview.grid(row=11,columnspan=2,sticky='ew')
-buttons=ttk.Frame(f); buttons.grid(row=12,columnspan=2,sticky='ew',pady=8)
-log=tk.Text(root,height=12,wrap='word'); log.grid(row=1,column=0,sticky='nsew',padx=18,pady=(0,18))
-
+preview=ctk.CTkTextbox(f,height=75,wrap='word'); preview.grid(row=10,columnspan=2,sticky='ew',padx=8,pady=5)
+buttons=ctk.CTkFrame(f,fg_color='transparent'); buttons.grid(row=11,columnspan=2,sticky='ew',padx=8,pady=5)
+progress=ctk.CTkProgressBar(f); progress.grid(row=12,columnspan=2,sticky='ew',padx=8,pady=8); progress.set(0)
+status=ctk.CTkLabel(f,text='Ready'); status.grid(row=13,columnspan=2,sticky='w',padx=8)
+log=ctk.CTkTextbox(f,height=180,wrap='word'); log.grid(row=14,columnspan=2,sticky='ew',padx=8,pady=5)
 def seconds(s):
     if not re.fullmatch(r'\d{1,3}:[0-5]\d:[0-5]\d',s): raise ValueError('Use HH:MM:SS for both times.')
     h,m,s=map(int,s.split(':')); return h*3600+m*60+s
 
 def command(validate=False):
-    ext=fmt.get().lower(); audio=ext in ('mp3','wav'); cap='' if best.get() or audio else '[height<='+quality.get().rstrip('p')+']'
-    a=[str(dep.BIN/'yt-dlp.exe'),'--ffmpeg-location',str(dep.BIN),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--newline','--no-playlist','-P',folder.get()]
+    ext=fmt.get().lower(); audio=ext in ('mp3','wav','m4a'); cap='' if best.get() or audio else '[height<='+quality.get().rstrip('p')+']'
+    a=[str(dep.BIN/'yt-dlp.exe'),'--ffmpeg-location',str(dep.BIN),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--newline','--progress','--progress-template','download:PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s','--no-playlist','-P',folder.get()]
     if audio:
         a+=['-f','ba/b','-x','--audio-format',ext,'--audio-quality','0' if best.get() or ext=='wav' else quality.get()]
     else:
@@ -60,81 +85,122 @@ def command(validate=False):
 
 def refresh(*_):
     section.grid() if cut.get() else section.grid_remove()
-    audio=fmt.get() in ('MP3','WAV'); vals=['320K','256K','192K','128K'] if audio else ['2160p','1440p','1080p','720p','480p','360p']
+    audio=fmt.get() in ('MP3','WAV','M4A'); vals=['320K','256K','192K','128K'] if audio else ['4320p','2160p','1440p','1080p','720p','480p','360p']
     qc.configure(values=vals)
-    if quality.get() not in vals: quality.set(vals[0] if audio else '1080p')
-    if best.get() or fmt.get()=='WAV': qr.grid_remove()
-    else: qr.grid()
+    if quality.get() not in vals:quality.set(vals[0] if audio else '1080p')
+    qr.grid_remove() if best.get() or fmt.get()=='WAV' else qr.grid()
     cc.configure(state='normal' if fmt.get()=='MP4' else 'disabled')
     preview.delete('1.0','end'); preview.insert('1.0',subprocess.list2cmdline(command()))
-
+busy=False; proc=None; cancelled=threading.Event(); history=dep.read_json('history.json',[]); current={}; update_asset=None
+hist=ctk.CTkTextbox(tabs.tab('History')); hist.pack(fill='both',expand=True,padx=12,pady=12)
+def show_history():
+    hist.configure(state='normal'); hist.delete('1.0','end')
+    for h in reversed(history):hist.insert('end',f"{h['date']} | {h['result']} | {h['format']}\n{h['url']}\n{h['folder']}\n\n")
+    hist.configure(state='disabled')
+def clear_history():
+    if messagebox.askyesno('History','Clear download history?'):
+        history.clear(); dep.write_json('history.json',history); show_history()
+ctk.CTkButton(tabs.tab('History'),text='Clear history',command=clear_history).pack(pady=8)
+def set_busy(v):
+    global busy
+    busy=v; go.configure(state='disabled' if v else 'normal'); repair_btn.configure(state='disabled' if v else 'normal'); update_btn.configure(state='normal' if not v and update_asset else 'disabled')
 def download():
-    global running
-    if running:return
+    global current
+    if busy:return
     try:
         a=command(True)
-        for tool in ('yt-dlp','ffmpeg','ffprobe','deno'):
-            if not (dep.BIN/(tool+'.exe')).is_file(): raise ValueError(tool+' missing. Use Repair installation.')
-        Path(folder.get()).mkdir(parents=True,exist_ok=True)
-    except (ValueError,OSError) as e: messagebox.showerror('Error',str(e)); return
-    running=True; go.configure(state='disabled'); log.delete('1.0','end')
-    def worker():
+        if any(not (dep.BIN/(n+'.exe')).is_file() for n in ('yt-dlp','ffmpeg','ffprobe','deno')):raise ValueError('Missing dependencies. Open System Diagnostics and repair.')
+        pathlib.Path(folder.get()).mkdir(parents=True,exist_ok=True); persist()
+    except Exception as e:messagebox.showerror('Download',str(e)); return
+    current={'date':datetime.now().isoformat(timespec='seconds'),'url':url.get(),'format':fmt.get(),'folder':folder.get()}; cancelled.clear(); set_busy(True); cancel_btn.configure(state='normal'); progress.set(0); status.configure(text='Starting…'); log.delete('1.0','end')
+    def work():
+        global proc
         try:
-            env=os.environ.copy(); env['PYTHONIOENCODING']='utf-8'
-            p=subprocess.Popen(a,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            for line in p.stdout:q.put(line)
-            q.put(('done',p.wait()))
-        except Exception as e:q.put(str(e)+'\n'); q.put(('done',1))
-    threading.Thread(target=worker,daemon=True).start()
-
-def poll():
-    global running, maintenance
-    while not q.empty():
-        item=q.get()
-        if isinstance(item,tuple) and item[0]=='update':
-            if messagebox.askyesno('Update available',item[1]+' available. Open release page?'): webbrowser.open('https://github.com/'+dep.REPO+'/releases/latest')
-        elif isinstance(item,tuple) and item[0]=='maintenance':
-            maintenance=False; go.configure(state='normal')
-        elif isinstance(item,tuple):
-            running=False; go.configure(state='normal'); log.insert('end','\nCompleted successfully.\n' if item[1]==0 else '\nDownload failed. See log above.\n')
-        else: log.insert('end',item)
-        log.see('end')
-    root.after(100,poll)
-
+            proc=subprocess.Popen(a,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=dep.FLAGS,env={**os.environ,'PYTHONIOENCODING':'utf-8'})
+            if cancelled.is_set():kill_tree(proc)
+            for line in proc.stdout:q.put(('line',line))
+            code=proc.wait(); q.put(('download_done','Cancelled' if cancelled.is_set() else 'Completed' if code==0 else 'Failed'))
+        except Exception as e:q.put(('line',str(e)+'\n')); q.put(('download_done','Failed'))
+        finally:proc=None
+    threading.Thread(target=work,daemon=True).start()
+def kill_tree(p):
+    if p and p.poll() is None:subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F'],creationflags=dep.FLAGS,capture_output=True)
+def cancel():
+    cancelled.set(); cancel_btn.configure(state='disabled'); threading.Thread(target=lambda:kill_tree(proc),daemon=True).start()
+go=ctk.CTkButton(buttons,text='Download',command=download); go.pack(side='left',padx=4)
+cancel_btn=ctk.CTkButton(buttons,text='Cancel',command=cancel,state='disabled',fg_color='#a33c3c'); cancel_btn.pack(side='left',padx=4)
 def copy():root.clipboard_clear(); root.clipboard_append(preview.get('1.0','end-1c'))
-go=ttk.Button(buttons,text='Download',command=download); go.pack(side='left'); ttk.Button(buttons,text='Copy command',command=copy).pack(side='left',padx=8); ttk.Button(buttons,text='Open folder',command=lambda: os.startfile(folder.get()) if os.path.isdir(folder.get()) else messagebox.showerror('Error','Folder does not exist.')).pack(side='right')
-for v in (url,cut,start,end,fmt,best,quality,compat,folder,name):v.trace_add('write',refresh)
-prefs=dep.load()
-variables={'cut':cut,'start':start,'end':end,'fmt':fmt,'best':best,'quality':quality,'compat':compat,'folder':folder}
-for k,v in variables.items():
-    if k in prefs: v.set(prefs[k])
-auto=tk.BooleanVar(value=prefs.get('auto',True)); check=tk.BooleanVar(value=prefs.get('check',True))
-maintenance=False
-def persist():
-    dep.save({**{k:v.get() for k,v in variables.items()},'auto':auto.get(),'check':check.get()})
-def close():
-    if running or maintenance: messagebox.showinfo('Busy','Wait for the current operation.'); return
-    persist(); root.destroy()
-root.protocol('WM_DELETE_WINDOW',close)
+ctk.CTkButton(buttons,text='Copy command',command=copy).pack(side='left',padx=4)
+ctk.CTkButton(buttons,text='Open folder',command=lambda:os.startfile(folder.get()) if os.path.isdir(folder.get()) else messagebox.showerror('Folder','Folder not found')).pack(side='right',padx=4)
+settings=tabs.tab('Settings')
+for text,v in [('Automatically update yt-dlp',auto),('Check for application updates at startup',check),('Automatically paste YouTube URL from clipboard',paste)]:ctk.CTkCheckBox(settings,text=text,variable=v,command=persist).pack(anchor='w',padx=24,pady=14)
+ctk.CTkLabel(settings,text='Appearance').pack(anchor='w',padx=24)
+ctk.CTkOptionMenu(settings,variable=theme,values=['System','Light','Dark'],command=lambda v:(ctk.set_appearance_mode(v),persist())).pack(anchor='w',padx=24,pady=10)
+diag=tabs.tab('System Diagnostics'); diag_text=ctk.CTkTextbox(diag,height=240); diag_text.pack(fill='x',padx=12,pady=12)
+def diagnostics():
+    diag_text.delete('1.0','end'); diag_text.insert('end',f'Application version: {dep.VERSION}\nInstallation: {dep.BASE}\n\n')
+    for n in ('yt-dlp','ffmpeg','ffprobe','deno'):
+        p=dep.BIN/(n+'.exe'); diag_text.insert('end',f'{n}: '+('Installed' if p.is_file() else 'Missing')+'\n')
 def maintain(force=False):
-    global maintenance
-    if running or maintenance:return
-    maintenance=True; go.configure(state='disabled'); persist()
-    do_update=auto.get() or force; do_check=check.get() or force
+    if busy:return
+    set_busy(True); status.configure(text='Checking dependencies…'); do_auto=auto.get() or force; do_check=check.get() or force
     def work():
         try:
-            dep.repair(); q.put('Dependencies ready.\n')
-            if do_update: dep.update_ytdlp(); q.put('yt-dlp update check completed.\n')
-        except Exception as e:q.put('Maintenance: '+str(e)+'\n')
+            dep.repair(lambda s,p:q.put(('maintenance_progress',(s,p))))
+            if do_auto:dep.update_ytdlp(); q.put(('line','yt-dlp update check completed.\n'))
+        except Exception as e:q.put(('line','Maintenance: '+str(e)+'\n'))
         if do_check:
             try:
-                tag=dep.latest()
-                if tuple(map(int,tag.lstrip('v').split('.')))>tuple(map(int,dep.VERSION.split('.'))): q.put(('update',tag))
-            except Exception as e:q.put('Release check: '+str(e)+'\n')
-        q.put(('maintenance',0))
+                r=dep.release(); tag=r['tag_name']; newer=tuple(map(int,tag.lstrip('v').split('.')))>tuple(map(int,dep.VERSION.split('.')))
+                if newer:q.put(('update',next(a['browser_download_url'] for a in r['assets'] if a['name']=='YouTubeDownloader_Setup.exe')))
+                else:q.put(('line','Application is up to date.\n'))
+            except Exception as e:q.put(('line','Update check: '+str(e)+'\n'))
+        q.put(('maintenance_done',None))
     threading.Thread(target=work,daemon=True).start()
-menu=tk.Menu(root); settings=tk.Menu(menu,tearoff=False); menu.add_cascade(label='Settings',menu=settings)
-settings.add_checkbutton(label='Automatically update yt-dlp',variable=auto,command=persist)
-settings.add_checkbutton(label='Check for app updates',variable=check,command=persist)
-settings.add_command(label='Repair installation / check updates',command=lambda:maintain(True)); root.config(menu=menu)
-refresh(); poll(); root.after(100,maintain); root.mainloop()
+repair_btn=ctk.CTkButton(diag,text='Repair / check updates',command=lambda:maintain(True)); repair_btn.pack(pady=8)
+def install_update():
+    if busy or not update_asset:return
+    if not messagebox.askyesno('Update','Download update and close the application to install it?'):return
+    set_busy(True)
+    def work():
+        try:
+            p=dep.DATA/'YouTubeDownloader_Setup.exe'; dep.fetch(update_asset,p,lambda s,v:q.put(('maintenance_progress',(s,v)))); q.put(('install',p))
+        except Exception as e:q.put(('line',str(e)+'\n')); q.put(('maintenance_done',None))
+    threading.Thread(target=work,daemon=True).start()
+update_btn=ctk.CTkButton(diag,text='Install available update',command=install_update,state='disabled'); update_btn.pack(pady=8)
+def poll():
+    global update_asset
+    while not q.empty():
+        k,v=q.get()
+        if k=='line':
+            if v.startswith('PROGRESS|'):
+                parts=v.strip().split('|'); m=re.search(r'[\d.]+',parts[1]);
+                if m:progress.set(min(1,float(m.group())/100))
+                status.configure(text=' | '.join(parts[1:]))
+            else:log.insert('end',v); log.see('end')
+        elif k=='download_done':
+            current['result']=v; history.append(current.copy()); dep.write_json('history.json',history[-500:]); show_history(); set_busy(False); cancel_btn.configure(state='disabled'); status.configure(text=v)
+            if v=='Completed':progress.set(1)
+        elif k=='maintenance_progress':
+            s,p=v; status.configure(text=s)
+            if p is not None:progress.set(p)
+        elif k=='maintenance_done':set_busy(False); diagnostics(); status.configure(text='Ready')
+        elif k=='update':update_asset=v; log.insert('end','New version available in System Diagnostics.\n')
+        elif k=='install':
+            persist(); subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-Command',f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Process -FilePath '{str(v).replace(chr(39),chr(39)*2)}'"],creationflags=dep.FLAGS); root.destroy(); return
+    root.after(100,poll)
+last_clip=None
+def clipboard():
+    global last_clip
+    try:
+        s=root.clipboard_get().strip()
+        if paste.get() and not busy and s!=last_clip and re.match(r'^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be)/',s,re.I):url.set(s)
+        last_clip=s
+    except tk.TclError:pass
+    root.after(1200,clipboard)
+def close():
+    if busy:messagebox.showinfo('Busy','Cancel the download or wait for maintenance to finish.'); return
+    persist(); root.destroy()
+root.protocol('WM_DELETE_WINDOW',close)
+for v in (url,cut,start,end,fmt,best,quality,compat,folder,name):v.trace_add('write',refresh)
+refresh(); show_history(); diagnostics(); root.after(100,poll); root.after(200,maintain); root.after(500,clipboard); root.mainloop()
