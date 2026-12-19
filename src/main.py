@@ -5,6 +5,7 @@ import subprocess, threading, queue, os, re, sys, time, pathlib, webbrowser, jso
 from PIL import Image
 from tkinter import ttk
 import dependencies as dep
+from platforms import valid_url, platform_for, history_platform
 from datetime import datetime
 ctk.set_appearance_mode('System')
 ctk.set_default_color_theme('blue')
@@ -26,12 +27,12 @@ if '--repair' in sys.argv:
             else:bar.set(p)
         w.after(100,poll)
     threading.Thread(target=work,daemon=True).start(); w.after(100,poll); w.mainloop(); sys.exit(0)
-root=ctk.CTk(); root.title('YouTube Downloader | '+dep.VERSION); root.geometry('1100x850'); root.minsize(720,650)
+root=ctk.CTk(); root.title('Universal Media Downloader | '+dep.VERSION); root.geometry('1100x850'); root.minsize(720,650)
 try:root.iconbitmap(str(pathlib.Path(__file__).parent/'app.ico'))
 except Exception:pass
 prefs=dep.load(); ctk.set_appearance_mode(prefs.get('theme','System'))
 header=ctk.CTkFrame(root,fg_color='transparent'); header.pack(fill='x',padx=24,pady=(18,0))
-ctk.CTkLabel(header,text='▶  YouTube Downloader',font=ctk.CTkFont(size=26,weight='bold')).pack(side='left')
+ctk.CTkLabel(header,text='▶  Universal Media Downloader',font=ctk.CTkFont(size=26,weight='bold')).pack(side='left')
 ctk.CTkLabel(header,text='v'+dep.VERSION).pack(side='right')
 tabs=ctk.CTkTabview(root); tabs.pack(fill='both',expand=True,padx=18,pady=12)
 for t in ('Download','History','Settings','System Diagnostics'):tabs.add(t)
@@ -44,21 +45,22 @@ def desktop_notification(result,title):
         from windows_toasts import WindowsToaster, Toast
         toaster=WindowsToaster('YouTubeDownloader.rpanayi')
         toast=Toast()
-        toast.text_fields=['YouTube Downloader', 'Download completed' if result=='Completed' else 'Download failed', title[:180]]
+        toast.text_fields=['Universal Media Downloader', 'Download completed' if result=='Completed' else 'Download failed', title[:180]]
         toaster.show_toast(toast)
     except Exception as e:
         q.put(('line',f'Windows notification unavailable: {e}\n'))
 def persist():dep.save({k:v.get() for k,v in variables.items()})
 def entry(label,v,r):
     ctk.CTkLabel(f,text=label).grid(row=r,column=0,sticky='w',padx=8,pady=5); ctk.CTkEntry(f,textvariable=v).grid(row=r,column=1,sticky='ew',padx=8,pady=5)
-entry('YouTube URL',url,0)
+entry('Media URL',url,0)
 info=ctk.CTkFrame(f); info.grid(row=0,column=2,rowspan=10,sticky='nsew',padx=12,pady=5)
 f.columnconfigure(2,weight=1)
-thumb=ctk.CTkLabel(info,text='Video preview',width=240,height=135); thumb.pack(padx=10,pady=10)
-meta=ctk.CTkLabel(info,text='Load video details',wraplength=260,justify='left'); meta.pack(padx=10,pady=8)
+platform_label=ctk.CTkLabel(info,text='Platform: —',font=ctk.CTkFont(weight='bold'),wraplength=260); platform_label.pack(padx=10,pady=(10,0))
+thumb=ctk.CTkLabel(info,text='Media preview',width=240,height=135); thumb.pack(padx=10,pady=10)
+meta=ctk.CTkLabel(info,text='Load media details',wraplength=260,justify='left'); meta.pack(padx=10,pady=8)
 ctk.CTkButton(info,text='Load preview',command=lambda:load_preview()).pack(pady=5)
-ctk.CTkCheckBox(info,text='Download playlist',variable=playlist).pack(anchor='w',padx=10,pady=8)
-ctk.CTkCheckBox(info,text='Download subtitles (EL / EN)',variable=subtitles).pack(anchor='w',padx=10,pady=8)
+ctk.CTkCheckBox(info,text='Download playlist / collection',variable=playlist).pack(anchor='w',padx=10,pady=8)
+ctk.CTkCheckBox(info,text='Download subtitles (EL / EN, if available)',variable=subtitles).pack(anchor='w',padx=10,pady=8)
 queue_label=ctk.CTkLabel(info,text='Queue: 0'); queue_label.pack(pady=5)
 ctk.CTkButton(info,text='Add to queue',command=lambda:enqueue()).pack(pady=5)
 ctk.CTkButton(info,text='Clear queue',command=lambda:clear_queue()).pack(pady=5)
@@ -88,10 +90,15 @@ def command(validate=False):
     if audio:
         a+=['-f','ba/b','-x','--audio-format',ext,'--audio-quality','0' if best.get() or ext=='wav' else quality.get()]
     else:
-        if ext=='mp4' and compat.get(): selector=f'bv[vcodec^=avc1]{cap}+ba[ext=m4a]/b[vcodec^=avc1][ext=mp4]{cap}'
-        elif ext=='webm': selector=f'bv[ext=webm]{cap}+ba[ext=webm]/b[ext=webm]{cap}'
+        if ext=='mp4' and compat.get():
+            selector=(f'bv[vcodec~="^(avc1|h264)"]{cap}+ba[acodec~="^(mp4a|aac)"]/b[vcodec~="^(avc1|h264)"][acodec~="^(mp4a|aac)"]{cap}')
+        elif ext=='webm': selector=f'bv[ext=webm]{cap}+ba[ext=webm]/b[ext=webm]{cap}/bv*{cap}+ba/b{cap}'
         else: selector=f'bv*{cap}+ba/b{cap}'
-        a+=['-f',selector,'--merge-output-format',ext,'--remux-video',ext]
+        a+=['-f',selector]
+        if ext=='webm':
+            a+=['--merge-output-format','webm/mkv','--recode-video','webm']
+        else:
+            a+=['--merge-output-format',ext,'--remux-video',ext]
     if subtitles.get() and not audio:a+=['--write-subs','--write-auto-subs','--sub-langs','el,en','--convert-subs','srt']
     if cut.get():
         if validate and seconds(end.get())<=seconds(start.get()): raise ValueError('End must be after start.')
@@ -100,13 +107,25 @@ def command(validate=False):
     if name.get().strip():
         n=name.get().strip()
         if validate and re.search(r'[<>:"/\\|?*]',n): raise ValueError('Invalid file name.')
-        a+=['-o',n.replace('%','%%')+'.%(ext)s']
+        a+=['-o',n.replace('%','%%')+(' - %(autonumber)03d - %(id)s' if playlist.get() else '')+'.%(ext)s']
     if validate:
-        if not re.match(r'^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be)/',url.get().strip(),re.I): raise ValueError('Enter a valid YouTube URL.')
+        if not valid_url(url.get()): raise ValueError('Enter a valid HTTP or HTTPS media URL.')
         if not folder.get().strip(): raise ValueError('Choose a save folder.')
-    return a+['--',url.get().strip() or 'YOUTUBE_URL']
+    return a+['--',url.get().strip() or 'MEDIA_URL']
 
+last_preview_url = None
 def refresh(*_):
+    global last_preview_url
+    u=url.get().strip()
+    key=(u,playlist.get())
+    if key!=last_preview_url:
+        last_preview_url=key
+        platform_label.configure(text='Platform: '+(platform_for(u) or '—'))
+        hint='Load media details'
+        if platform_for(u) in ('SoundCloud','Bandcamp','Mixcloud'):hint+='\nAudio source: select MP3, M4A or WAV.'
+        elif platform_for(u)=='Direct media':hint+='\nIf codecs are unknown, disable maximum compatibility.'
+        meta.configure(text=hint)
+        thumb.configure(image=None,text='Media preview')
     section.grid() if cut.get() else section.grid_remove()
     audio=fmt.get() in ('MP3','WAV','M4A'); vals=['320K','256K','192K','128K'] if audio else ['4320p','2160p','1440p','1080p','720p','480p','360p']
     qc.configure(values=vals)
@@ -118,14 +137,14 @@ busy=False; proc=None; cancelled=threading.Event(); history=dep.read_json('histo
 pending=[]
 search=tk.StringVar()
 ctk.CTkEntry(tabs.tab('History'),textvariable=search,placeholder_text='Search history').pack(fill='x',padx=12,pady=8)
-hist=ttk.Treeview(tabs.tab('History'),columns=('date','title','format','result'),show='headings',selectmode='browse')
-for col,w in [('date',150),('title',350),('format',65),('result',100)]:hist.heading(col,text=col.title()); hist.column(col,width=w)
+hist=ttk.Treeview(tabs.tab('History'),columns=('date','title','platform','format','result'),show='headings',selectmode='browse')
+for col,w in [('date',150),('title',300),('platform',130),('format',65),('result',100)]:hist.heading(col,text=col.title()); hist.column(col,width=w)
 hist.pack(fill='both',expand=True,padx=12,pady=8)
 def show_history(*_):
     hist.delete(*hist.get_children())
     for i in reversed(range(len(history))):
         h=history[i]
-        if search.get().casefold() in str(h).casefold():hist.insert('', 'end',iid=str(i),values=(h.get('date',''),h.get('title') or h.get('url',''),h.get('format',''),h.get('result','')))
+        if search.get().casefold() in (str(h)+' '+history_platform(h)).casefold():hist.insert('', 'end',iid=str(i),values=(h.get('date',''),h.get('title') or h.get('url',''),history_platform(h),h.get('format',''),h.get('result','')))
 def selected():return history[int(hist.selection()[0])] if hist.selection() else None
 def open_history():
     h=selected()
@@ -137,7 +156,7 @@ def retry():
     h=selected()
     if h and not busy:
         for k,v in h.get('options',{}).items():
-            if k in variables:variables[k].set(v)
+            if k in ('cut','start','end','fmt','best','quality','compat','folder','playlist','subtitles'):variables[k].set(v)
         url.set(h['url']); fmt.set(h['format']); folder.set(h['folder']); name.set(h.get('name','')); tabs.set('Download'); download()
 def clear_history():
     if messagebox.askyesno('History','Clear download history?'):
@@ -147,18 +166,20 @@ for label,fn in [('Open file / folder',open_history),('Retry',retry),('Clear his
 search.trace_add('write',show_history)
 def load_preview():
     u=url.get().strip()
-    if not re.match(r'^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be)/',u,re.I):return
-    meta.configure(text='Loading…')
+    if not valid_url(u):
+        messagebox.showerror('Preview','Enter a valid HTTP or HTTPS media URL.'); return
+    meta.configure(text='Loading…'); thumb.configure(image=None,text='Media preview')
+    want_playlist=playlist.get()
     def work():
         try:
-            r=subprocess.run([str(dep.BIN/'yt-dlp.exe'),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--no-playlist','--skip-download','--dump-single-json','--encoding','utf-8','--',u],capture_output=True,encoding='utf-8',errors='replace',creationflags=dep.FLAGS,timeout=90,check=True)
+            r=subprocess.run([str(dep.BIN/'yt-dlp.exe'),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--yes-playlist' if want_playlist else '--no-playlist','--flat-playlist' if want_playlist else '--no-flat-playlist','--skip-download','--dump-single-json','--encoding','utf-8','--',u],capture_output=True,encoding='utf-8',errors='replace',creationflags=dep.FLAGS,timeout=90,check=True)
             d=json.loads(r.stdout); im=None
-            if d.get('thumbnail'):
+            if valid_url(d.get('thumbnail')):
                 try:
                     with urllib.request.urlopen(d['thumbnail'],timeout=10) as res:im=Image.open(io.BytesIO(res.read(5000000))).convert('RGB'); im.thumbnail((260,150))
                 except Exception:pass
-            q.put(('preview',(u,d,im)))
-        except Exception as e:q.put(('preview_error',(u,str(e))))
+            q.put(('preview',(u,want_playlist,d,im)))
+        except Exception as e:q.put(('preview_error',(u,want_playlist,str(e))))
     threading.Thread(target=work,daemon=True).start()
 def enqueue():
     try:a=command(True)
@@ -169,7 +190,7 @@ def clear_queue():pending.clear(); queue_label.configure(text='Queue: 0')
 def next_job():
     if pending and not busy:
         a,h=pending.pop(0); queue_label.configure(text=f'Queue: {len(pending)}'); download((a,h))
-def snapshot():return {'date':datetime.now().isoformat(timespec='seconds'),'url':url.get(),'format':fmt.get(),'folder':folder.get(),'name':name.get(),'options':{k:v.get() for k,v in variables.items()}}
+def snapshot():return {'date':datetime.now().isoformat(timespec='seconds'),'url':url.get(),'platform':platform_for(url.get()),'format':fmt.get(),'folder':folder.get(),'name':name.get(),'options':{k:v.get() for k,v in variables.items()}}
 def set_busy(v):
     global busy
     busy=v; go.configure(state='disabled' if v else 'normal'); repair_btn.configure(state='disabled' if v else 'normal'); update_btn.configure(state='normal' if not v and update_asset else 'disabled')
@@ -202,7 +223,8 @@ def copy():root.clipboard_clear(); root.clipboard_append(preview.get('1.0','end-
 ctk.CTkButton(buttons,text='Copy command',command=copy).pack(side='left',padx=4)
 ctk.CTkButton(buttons,text='Open folder',command=lambda:os.startfile(folder.get()) if os.path.isdir(folder.get()) else messagebox.showerror('Folder','Folder not found')).pack(side='right',padx=4)
 settings=tabs.tab('Settings')
-for text,v in [('Automatically update yt-dlp',auto),('Check for application updates at startup',check),('Automatically paste YouTube URL from clipboard',paste),('Play completion sound',notify),('Show Windows desktop notifications',desktop_notify)]:ctk.CTkCheckBox(settings,text=text,variable=v,command=persist).pack(anchor='w',padx=24,pady=14)
+for text,v in [('Automatically update yt-dlp',auto),('Check for application updates at startup',check),('Automatically paste Media URL from clipboard',paste),('Play completion sound',notify),('Show Windows desktop notifications',desktop_notify)]:ctk.CTkCheckBox(settings,text=text,variable=v,command=persist).pack(anchor='w',padx=24,pady=14)
+ctk.CTkButton(settings,text='Supported websites (yt-dlp)',command=lambda:webbrowser.open('https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md')).pack(anchor='w',padx=24,pady=10)
 ctk.CTkLabel(settings,text='Appearance').pack(anchor='w',padx=24)
 ctk.CTkOptionMenu(settings,variable=theme,values=['System','Light','Dark'],command=lambda v:(ctk.set_appearance_mode(v),persist())).pack(anchor='w',padx=24,pady=10)
 diag=tabs.tab('System Diagnostics'); diag_text=ctk.CTkTextbox(diag,height=240); diag_text.pack(fill='x',padx=12,pady=12)
@@ -252,9 +274,12 @@ def poll():
         elif k=='download_done':
             current['result']=v; history.append(current.copy()); dep.write_json('history.json',history[-500:]); show_history(); set_busy(False); cancel_btn.configure(state='disabled'); status.configure(text=v)
             if v=='Completed':progress.set(1)
+            elif v=='Failed':
+                status.configure(text='Failed — see logs for site, format or access errors')
+                log.grid()
             if notify.get():root.bell()
             if desktop_notify.get() and v in ('Completed','Failed'):
-                title = str(current.get('title') or current.get('file') or current.get('url') or 'YouTube download')
+                title = str(current.get('title') or current.get('file') or current.get('url') or 'Media download')
                 threading.Thread(target=desktop_notification,args=(v,title),daemon=True).start()
             root.after(100,next_job)
         elif k=='maintenance_progress':
@@ -262,13 +287,21 @@ def poll():
             if p is not None:progress.set(p)
         elif k=='maintenance_done':set_busy(False); diagnostics(); status.configure(text='Ready'); root.after(100,next_job)
         elif k=='preview':
-            u,d,im=v
-            if u==url.get().strip():
+            u,want_playlist,d,im=v
+            if u==url.get().strip() and want_playlist==playlist.get():
                 heights=sorted({x['height'] for x in d.get('formats',[]) if isinstance(x.get('height'),int)},reverse=True)
-                meta.configure(text=str(d.get('title',''))+'\nDuration: '+str(d.get('duration_string') or d.get('duration','?'))+'\nResolutions: '+', '.join(str(x)+'p' for x in heights))
+                extractor=d.get('extractor_key') or d.get('extractor') or 'Unknown'
+                platform_label.configure(text='Platform: '+(platform_for(u) or 'Unknown')+' | '+extractor)
+                detail=str(d.get('title') or 'Untitled media')
+                if d.get('_type') in ('playlist','multi_video'):
+                    detail+='\nItems: '+str(d.get('playlist_count') or len(d.get('entries') or []))
+                else:
+                    detail+='\nDuration: '+str(d.get('duration_string') or d.get('duration') or 'Unknown')
+                    detail+='\nResolutions: '+(', '.join(str(x)+'p' for x in heights) if heights else 'Not reported / audio only')
+                meta.configure(text=detail)
                 if im:thumb.configure(image=ctk.CTkImage(im,size=im.size),text='')
         elif k=='preview_error':
-            if v[0]==url.get().strip():meta.configure(text='Preview unavailable: '+v[1][:160])
+            if v[0]==url.get().strip() and v[1]==playlist.get():meta.configure(text='Preview unavailable: '+v[2][:160])
         elif k=='update':update_asset=v; log.insert('end','New version available in System Diagnostics.\n')
         elif k=='install':
             persist(); subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-Command',f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Process -FilePath '{str(v).replace(chr(39),chr(39)*2)}'"],creationflags=dep.FLAGS); root.destroy(); return
@@ -278,8 +311,9 @@ def clipboard():
     global last_clip
     try:
         s=root.clipboard_get().strip()
-        if paste.get() and not busy and s!=last_clip and re.match(r'^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be)/',s,re.I):url.set(s)
-        last_clip=s
+        if paste.get() and not busy and s!=last_clip and valid_url(s):
+            url.set(s)
+        if not busy:last_clip=s
     except tk.TclError:pass
     root.after(1200,clipboard)
 def close():

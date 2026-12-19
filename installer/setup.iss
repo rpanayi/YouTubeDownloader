@@ -1,7 +1,7 @@
 #define AppVersion GetEnv('APP_VERSION')
 [Setup]
 AppId=YouTubeDownloader.rpanayi
-AppName=YouTube Downloader
+AppName=Universal Media Downloader
 AppVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\YouTubeDownloader
 PrivilegesRequired=lowest
@@ -14,11 +14,14 @@ CloseApplications=yes
 RestartApplications=no
 [Files]
 Source: "..\dist\YouTubeDownloader.exe"; DestDir: "{app}"; Flags: ignoreversion
+[InstallDelete]
+Type: files; Name: "{userdesktop}\YouTube Downloader.lnk"
+Type: files; Name: "{userprograms}\YouTube Downloader.lnk"
 [Icons]
-Name: "{userdesktop}\YouTube Downloader"; Filename: "{app}\YouTubeDownloader.exe"
-Name: "{userprograms}\YouTube Downloader"; Filename: "{app}\YouTubeDownloader.exe"; AppUserModelID: "YouTubeDownloader.rpanayi"
+Name: "{userdesktop}\Universal Media Downloader"; Filename: "{app}\YouTubeDownloader.exe"
+Name: "{userprograms}\Universal Media Downloader"; Filename: "{app}\YouTubeDownloader.exe"; AppUserModelID: "YouTubeDownloader.rpanayi"
 [Run]
-Filename: "{app}\YouTubeDownloader.exe"; Description: "Launch YouTube Downloader"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\YouTubeDownloader.exe"; Description: "Launch Universal Media Downloader"; Flags: postinstall nowait skipifsilent
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\bin"
 
