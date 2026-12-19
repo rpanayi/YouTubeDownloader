@@ -12,6 +12,7 @@ SetupIconFile=..\src\app.ico
 AppPublisher=Rafael Panayi
 CloseApplications=yes
 RestartApplications=no
+AppMutex=UniversalMediaDownloader.rpanayi.running
 [Files]
 Source: "..\dist\YouTubeDownloader.exe"; DestDir: "{app}"; Flags: ignoreversion
 [InstallDelete]
@@ -26,6 +27,15 @@ Filename: "{app}\YouTubeDownloader.exe"; Description: "Launch Universal Media Do
 Type: filesandordirs; Name: "{app}\bin"
 
 [Code]
+function SetEnv(Name, Value: String): Boolean;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+function InitializeSetup(): Boolean;
+begin
+  Result := SetEnv('PYINSTALLER_RESET_ENVIRONMENT', '1');
+  if not Result then
+    MsgBox('Unable to prepare a clean application environment. Please restart Setup.', mbError, MB_OK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var ResultCode: Integer;
 begin

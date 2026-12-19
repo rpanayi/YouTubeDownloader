@@ -97,7 +97,7 @@ class UpgradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {'LOCALAPPDATA':d}):
             import dependencies as dep
             importlib.reload(dep)
-            self.assertEqual(dep.VERSION,'2.0.0')
+            self.assertEqual(dep.VERSION,'3.0.0')
             self.assertEqual(dep.REPO,'rpanayi/YouTubeDownloader')
             self.assertEqual(dep.DATA,Path(d)/'YouTubeDownloader')
             dep.save({'theme':'Dark','desktop_notify':False,'fmt':'MP3'})

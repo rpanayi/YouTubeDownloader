@@ -5,11 +5,17 @@ import subprocess, threading, queue, os, re, sys, time, pathlib, webbrowser, jso
 from PIL import Image
 from tkinter import ttk
 import dependencies as dep
+import discovery, upgrade
 from platforms import valid_url, platform_for, history_platform
 from datetime import datetime
 ctk.set_appearance_mode('System')
 ctk.set_default_color_theme('blue')
 q=queue.Queue()
+if '--self-test' in sys.argv:
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        assert pw.chromium.name == 'chromium'
+    sys.exit(0)
 if '--repair' in sys.argv:
     w=ctk.CTk(); w.title('Installing dependencies'); w.geometry('520x170'); w.protocol('WM_DELETE_WINDOW',lambda:None)
     label=ctk.CTkLabel(w,text='Preparing dependencies…'); label.pack(pady=20)
@@ -27,6 +33,7 @@ if '--repair' in sys.argv:
             else:bar.set(p)
         w.after(100,poll)
     threading.Thread(target=work,daemon=True).start(); w.after(100,poll); w.mainloop(); sys.exit(0)
+_running_mutex=upgrade.create_mutex()
 root=ctk.CTk(); root.title('Universal Media Downloader | '+dep.VERSION); root.geometry('1100x850'); root.minsize(720,650)
 try:root.iconbitmap(str(pathlib.Path(__file__).parent/'app.ico'))
 except Exception:pass
@@ -35,7 +42,7 @@ header=ctk.CTkFrame(root,fg_color='transparent'); header.pack(fill='x',padx=24,p
 ctk.CTkLabel(header,text='▶  Universal Media Downloader',font=ctk.CTkFont(size=26,weight='bold')).pack(side='left')
 ctk.CTkLabel(header,text='v'+dep.VERSION).pack(side='right')
 tabs=ctk.CTkTabview(root); tabs.pack(fill='both',expand=True,padx=18,pady=12)
-for t in ('Download','History','Settings','System Diagnostics'):tabs.add(t)
+for t in ('Download','Smart Detection','History','Settings','System Diagnostics'):tabs.add(t)
 f=ctk.CTkScrollableFrame(tabs.tab('Download')); f.pack(fill='both',expand=True); f.columnconfigure(1,weight=1)
 def var(k,default):return tk.BooleanVar(value=prefs.get(k,default)) if isinstance(default,bool) else tk.StringVar(value=prefs.get(k,default))
 playlist=var('playlist',False); subtitles=var('subtitles',False); notify=var('notify',False); desktop_notify=var('desktop_notify',True); language=var('language','English'); url=tk.StringVar(); name=tk.StringVar(); cut=var('cut',False); start=var('start','00:00:00'); end=var('end','00:01:00'); fmt=var('fmt','MP4'); best=var('best',True); quality=var('quality','1080p'); compat=var('compat',True); folder=var('folder',str(pathlib.Path.home()/'Downloads')); auto=var('auto',True); check=var('check',True); paste=var('paste',True); theme=var('theme','System')
@@ -59,6 +66,7 @@ platform_label=ctk.CTkLabel(info,text='Platform: —',font=ctk.CTkFont(weight='b
 thumb=ctk.CTkLabel(info,text='Media preview',width=240,height=135); thumb.pack(padx=10,pady=10)
 meta=ctk.CTkLabel(info,text='Load media details',wraplength=260,justify='left'); meta.pack(padx=10,pady=8)
 ctk.CTkButton(info,text='Load preview',command=lambda:load_preview()).pack(pady=5)
+ctk.CTkButton(info,text='Smart detection',command=lambda:tabs.set('Smart Detection')).pack(pady=5)
 ctk.CTkCheckBox(info,text='Download playlist / collection',variable=playlist).pack(anchor='w',padx=10,pady=8)
 ctk.CTkCheckBox(info,text='Download subtitles (EL / EN, if available)',variable=subtitles).pack(anchor='w',padx=10,pady=8)
 queue_label=ctk.CTkLabel(info,text='Queue: 0'); queue_label.pack(pady=5)
@@ -86,7 +94,7 @@ def seconds(s):
 
 def command(validate=False):
     ext=fmt.get().lower(); audio=ext in ('mp3','wav','m4a'); cap='' if best.get() or audio else '[height<='+quality.get().rstrip('p')+']'
-    a=[str(dep.BIN/'yt-dlp.exe'),'--ffmpeg-location',str(dep.BIN),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--newline','--progress','--progress-template','download:PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s','--yes-playlist' if playlist.get() else '--no-playlist','--encoding','utf-8','--print','after_move:FILE|%(filepath)s','--no-simulate','-P',folder.get()]
+    a=[str(dep.BIN/'yt-dlp.exe'),'--ffmpeg-location',str(dep.BIN),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--ignore-config','--newline','--progress','--progress-template','download:PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s','--yes-playlist' if playlist.get() else '--no-playlist','--encoding','utf-8','--print','after_move:FILE|%(filepath)s','--no-simulate','-P',folder.get()]
     if audio:
         a+=['-f','ba/b','-x','--audio-format',ext,'--audio-quality','0' if best.get() or ext=='wav' else quality.get()]
     else:
@@ -135,6 +143,54 @@ def refresh(*_):
     preview.delete('1.0','end'); preview.insert('1.0',subprocess.list2cmdline(command()))
 busy=False; proc=None; cancelled=threading.Event(); history=dep.read_json('history.json',[]); current={}; update_asset=None
 pending=[]
+scan_mode=var('scan_mode','Automatic')
+if scan_mode.get() not in discovery.MODES:scan_mode.set('Automatic')
+variables['scan_mode']=scan_mode
+scan_results=[]
+scan_tab=tabs.tab('Smart Detection')
+ctk.CTkLabel(scan_tab,text='Find media on a webpage',font=ctk.CTkFont(size=22,weight='bold')).pack(anchor='w',padx=18,pady=(18,6))
+ctk.CTkEntry(scan_tab,textvariable=url,placeholder_text='https://example.com/video').pack(fill='x',padx=18,pady=8)
+scan_controls=ctk.CTkFrame(scan_tab); scan_controls.pack(fill='x',padx=18,pady=8)
+ctk.CTkOptionMenu(scan_controls,variable=scan_mode,values=list(discovery.MODES),command=lambda _:persist()).pack(side='left',padx=8,pady=8)
+scan_btn=ctk.CTkButton(scan_controls,text='Scan website',command=lambda:start_scan()); scan_btn.pack(side='left',padx=8)
+scan_status=ctk.CTkLabel(scan_tab,text='Select a method and scan a page.',wraplength=730,justify='left'); scan_status.pack(anchor='w',padx=18,pady=8)
+scan_table=ttk.Treeview(scan_tab,columns=('title','source','quality','duration','state'),show='headings',selectmode='browse')
+for col,width in [('title',225),('source',150),('quality',150),('duration',75),('state',100)]:
+    scan_table.heading(col,text=col.title()); scan_table.column(col,width=width,minwidth=60)
+scan_table.pack(fill='both',expand=True,padx=18,pady=8)
+def render_scan(items,note):
+    scan_results[:]=items
+    scan_table.delete(*scan_table.get_children())
+    for i,c in enumerate(items):
+        scan_table.insert('','end',iid=str(i),values=(c.title or platform_for(c.url) or c.kind,c.origin,c.quality or '—',c.duration or '—',c.state))
+    available=sum(c.state=='Available' for c in items)
+    scan_status.configure(text=f'{available} independently available source(s). {note}')
+    use_btn.configure(state='disabled')
+def select_scan(*_):
+    selection=scan_table.selection()
+    use_btn.configure(state='normal' if not busy and selection and scan_results[int(selection[0])].state=='Available' else 'disabled')
+def use_source():
+    selection=scan_table.selection()
+    if busy or not selection:return
+    c=scan_results[int(selection[0])]
+    if c.state!='Available':return
+    url.set(c.url); tabs.set('Download')
+    status.configure(text='Source selected. Review quality and start download.')
+use_btn=ctk.CTkButton(scan_tab,text='Use selected source',command=use_source,state='disabled'); use_btn.pack(anchor='e',padx=18,pady=10)
+scan_table.bind('<<TreeviewSelect>>',select_scan)
+def start_scan():
+    if busy:return
+    u=url.get().strip()
+    if not valid_url(u):messagebox.showerror('Smart Detection','Enter a valid HTTP(S) URL.'); return
+    if not (dep.BIN/'yt-dlp.exe').exists():messagebox.showerror('Smart Detection','Repair dependencies first.'); return
+    mode=scan_mode.get(); persist(); render_scan([],'Scanning…'); set_busy(True)
+    def work():
+        try:
+            items,note=discovery.discover(u,mode,dep.BIN,dep.FLAGS,lambda msg:q.put(('scan_progress',msg)))
+            q.put(('scan_done',(items,note)))
+        except Exception as e:q.put(('scan_done',([],str(e))))
+    threading.Thread(target=work,daemon=True).start()
+
 search=tk.StringVar()
 ctk.CTkEntry(tabs.tab('History'),textvariable=search,placeholder_text='Search history').pack(fill='x',padx=12,pady=8)
 hist=ttk.Treeview(tabs.tab('History'),columns=('date','title','platform','format','result'),show='headings',selectmode='browse')
@@ -172,7 +228,7 @@ def load_preview():
     want_playlist=playlist.get()
     def work():
         try:
-            r=subprocess.run([str(dep.BIN/'yt-dlp.exe'),'--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--yes-playlist' if want_playlist else '--no-playlist','--flat-playlist' if want_playlist else '--no-flat-playlist','--skip-download','--dump-single-json','--encoding','utf-8','--',u],capture_output=True,encoding='utf-8',errors='replace',creationflags=dep.FLAGS,timeout=90,check=True)
+            r=subprocess.run([str(dep.BIN/'yt-dlp.exe'),'--ignore-config','--js-runtimes','deno:'+str(dep.BIN/'deno.exe'),'--yes-playlist' if want_playlist else '--no-playlist','--flat-playlist' if want_playlist else '--no-flat-playlist','--skip-download','--dump-single-json','--encoding','utf-8','--',u],capture_output=True,encoding='utf-8',errors='replace',creationflags=dep.FLAGS,timeout=90,check=True)
             d=json.loads(r.stdout); im=None
             if valid_url(d.get('thumbnail')):
                 try:
@@ -193,7 +249,7 @@ def next_job():
 def snapshot():return {'date':datetime.now().isoformat(timespec='seconds'),'url':url.get(),'platform':platform_for(url.get()),'format':fmt.get(),'folder':folder.get(),'name':name.get(),'options':{k:v.get() for k,v in variables.items()}}
 def set_busy(v):
     global busy
-    busy=v; go.configure(state='disabled' if v else 'normal'); repair_btn.configure(state='disabled' if v else 'normal'); update_btn.configure(state='normal' if not v and update_asset else 'disabled')
+    busy=v; scan_btn.configure(state='disabled' if v else 'normal'); select_scan(); go.configure(state='disabled' if v else 'normal'); repair_btn.configure(state='disabled' if v else 'normal'); update_btn.configure(state='normal' if not v and update_asset else 'disabled')
 def download(job=None):
     global current
     if busy:return
@@ -251,6 +307,7 @@ def maintain(force=False):
 repair_btn=ctk.CTkButton(diag,text='Repair / check updates',command=lambda:maintain(True)); repair_btn.pack(pady=8)
 def install_update():
     if busy or not update_asset:return
+    if pending:messagebox.showinfo('Update','Finish or clear the download queue before updating.'); return
     if not messagebox.askyesno('Update','Download update and close the application to install it?'):return
     set_busy(True)
     def work():
@@ -275,13 +332,16 @@ def poll():
             current['result']=v; history.append(current.copy()); dep.write_json('history.json',history[-500:]); show_history(); set_busy(False); cancel_btn.configure(state='disabled'); status.configure(text=v)
             if v=='Completed':progress.set(1)
             elif v=='Failed':
-                status.configure(text='Failed — see logs for site, format or access errors')
+                status.configure(text='Failed — see logs. For unsupported sites, try Smart Detection.')
                 log.grid()
             if notify.get():root.bell()
             if desktop_notify.get() and v in ('Completed','Failed'):
                 title = str(current.get('title') or current.get('file') or current.get('url') or 'Media download')
                 threading.Thread(target=desktop_notification,args=(v,title),daemon=True).start()
             root.after(100,next_job)
+        elif k=='scan_progress':scan_status.configure(text=v)
+        elif k=='scan_done':
+            set_busy(False); render_scan(*v); root.after(100,next_job)
         elif k=='maintenance_progress':
             s,p=v; status.configure(text=s)
             if p is not None:progress.set(p)
@@ -304,7 +364,11 @@ def poll():
             if v[0]==url.get().strip() and v[1]==playlist.get():meta.configure(text='Preview unavailable: '+v[2][:160])
         elif k=='update':update_asset=v; log.insert('end','New version available in System Diagnostics.\n')
         elif k=='install':
-            persist(); subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-Command',f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Process -FilePath '{str(v).replace(chr(39),chr(39)*2)}'"],creationflags=dep.FLAGS); root.destroy(); return
+            try:
+                persist(); upgrade.launch_installer(v,dep.FLAGS)
+            except Exception as e:
+                set_busy(False); messagebox.showerror('Update',str(e)); continue
+            root.destroy(); return
     root.after(100,poll)
 last_clip=None
 def clipboard():

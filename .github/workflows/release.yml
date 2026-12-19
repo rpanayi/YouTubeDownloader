@@ -14,12 +14,15 @@ jobs:
           python-version: '3.12'
       - shell: pwsh
         run: |
-          python -m pip install pyinstaller customtkinter pillow windows-toasts
+          python -m pip install pyinstaller customtkinter pillow windows-toasts playwright
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m PyInstaller --onefile --windowed --collect-all customtkinter --collect-all windows_toasts --collect-submodules winrt --icon src/app.ico --add-data "src/app.ico;." --name YouTubeDownloader src/main.py
+          python -m PyInstaller --onefile --windowed --collect-all customtkinter --collect-all playwright --collect-all windows_toasts --collect-submodules winrt --icon src/app.ico --add-data "src/app.ico;." --name YouTubeDownloader src/main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+          $smoke = Start-Process -FilePath (Resolve-Path 'dist/YouTubeDownloader.exe').Path -ArgumentList '--self-test' -PassThru -Wait
+          if ($smoke.ExitCode -ne 0) { exit $smoke.ExitCode }
           $env:APP_VERSION = $env:GITHUB_REF_NAME.TrimStart('v')
           & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' installer/setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
